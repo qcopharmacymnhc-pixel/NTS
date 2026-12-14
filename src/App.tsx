@@ -1,0 +1,288 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { Session, User } from '@supabase/supabase-js'
+import Papa from 'papaparse'
+import {
+  Activity, ArrowLeft, ArrowRight, BarChart3, BookOpen, Bookmark, Check,
+  ChevronDown, CircleHelp, Clock3, Download, FileSpreadsheet, Flag, FlaskConical,
+  GraduationCap, LayoutDashboard, LogOut, Menu, Pill, Play, Search, Settings2,
+  ShieldCheck, Sparkles, Target, TimerReset, Upload, X,
+} from 'lucide-react'
+import { isSupabaseConfigured, supabase } from './lib/supabase'
+
+type Pillar = 'pharmaceutics' | 'pharm_chemistry' | 'pharmacology' | 'pharmacognosy' | 'pharmacy_practice' | 'english' | 'quantitative' | 'analytical'
+type Mode = 'full_mock' | 'daily_drill' | 'subject_focus' | 'mistake_vault' | 'bookmarked'
+type Question = { id: string; pillar: Pillar; subtopic: string; source_tag: string; difficulty: string; stem: string; options: string[] }
+type TestResult = { session: any; breakdown: Record<string, { total: number; correct: number; percent: number }>; answers: any[] }
+type View = 'overview' | 'practice' | 'notes' | 'analytics' | 'import'
+
+const SECTIONS: { id: Pillar; label: string; short: string; count: number; color: string }[] = [
+  { id: 'pharmaceutics', label: 'Pharmaceutics', short: 'PH', count: 14, color: '#d8a35d' },
+  { id: 'pharm_chemistry', label: 'Pharmaceutical Chemistry', short: 'CH', count: 14, color: '#8b9ee8' },
+  { id: 'pharmacology', label: 'Pharmacology & Therapeutics', short: 'PA', count: 14, color: '#62b9a1' },
+  { id: 'pharmacognosy', label: 'Pharmacognosy', short: 'PG', count: 14, color: '#b08bd6' },
+  { id: 'pharmacy_practice', label: 'Pharmacy Practice', short: 'PP', count: 14, color: '#d47f86' },
+  { id: 'english', label: 'English / Verbal Reasoning', short: 'EN', count: 10, color: '#78a8d8' },
+  { id: 'quantitative', label: 'Quantitative Reasoning', short: 'QR', count: 10, color: '#d6c36d' },
+  { id: 'analytical', label: 'Analytical Reasoning', short: 'AR', count: 10, color: '#9caaa8' },
+]
+const FULL_BLUEPRINT = Object.fromEntries(SECTIONS.map(s => [s.id, s.count])) as Record<Pillar, number>
+const DRILL_BLUEPRINT = Object.fromEntries(SECTIONS.map(s => [s.id, s.count === 14 ? 7 : 5])) as Record<Pillar, number>
+const labels: Record<Mode, string> = {
+  full_mock: 'Full NTS Mock', daily_drill: 'Daily Quick Drill', subject_focus: 'Subject Practice',
+  mistake_vault: 'Wrong Answer Vault', bookmarked: 'Bookmarked Questions',
+}
+const shuffle = <T,>(items: T[]) => [...items].sort(() => Math.random() - 0.5)
+const fmtTime = (seconds: number) => `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`
+const pretty = (value: string) => value.replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase())
+
+export default function App() {
+  const [session, setSession] = useState<Session | null>(null)
+  const [user, setUser] = useState<User | null>(null)
+  const [authLoading, setAuthLoading] = useState(true)
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [fullName, setFullName] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [view, setView] = useState<View>('overview')
+  const [loading, setLoading] = useState(false)
+  const [history, setHistory] = useState<any[]>([])
+  const [ledger, setLedger] = useState<any[]>([])
+  const [notes, setNotes] = useState<any[]>([])
+  const [testQuestions, setTestQuestions] = useState<Question[]>([])
+  const [testSessionId, setTestSessionId] = useState<string | null>(null)
+  const [testMode, setTestMode] = useState<Mode>('full_mock')
+  const [activeIndex, setActiveIndex] = useState(0)
+  const [answers, setAnswers] = useState<Record<string, number>>({})
+  const [marked, setMarked] = useState<Record<string, boolean>>({})
+  const [secondsByQuestion, setSecondsByQuestion] = useState<Record<string, number>>({})
+  const [timeLeft, setTimeLeft] = useState(7200)
+  const [testStartedAt, setTestStartedAt] = useState<number | null>(null)
+  const [result, setResult] = useState<TestResult | null>(null)
+  const [selectedPillar, setSelectedPillar] = useState<Pillar>('pharmacology')
+  const [noteSearch, setNoteSearch] = useState('')
+  const [mobileNav, setMobileNav] = useState(false)
+  const [importBusy, setImportBusy] = useState(false)
+  const [importReport, setImportReport] = useState('')
+  const submitLock = useRef(false)
+
+  const refreshData = useCallback(async (currentUser: User) => {
+    if (!supabase) return
+    await supabase.from('profiles').upsert({
+      id: currentUser.id, email: currentUser.email,
+      full_name: currentUser.user_metadata?.full_name ?? null,
+    }, { onConflict: 'id' })
+    const [sessionsRes, ledgerRes, notesRes] = await Promise.all([
+      supabase.from('test_sessions').select('id,mode,status,total_questions,correct_answers,score_percent,duration_seconds,pillar_breakdown,started_at,completed_at').eq('user_id', currentUser.id).eq('status', 'completed').order('completed_at', { ascending: false }).limit(30),
+      supabase.from('user_question_ledger').select('question_id,status,attempts_count,correct_count,is_bookmarked,next_review_at,last_attempted_at').eq('user_id', currentUser.id),
+      supabase.from('revision_notes').select('id,pillar,subtopic,title,content_md,tags').eq('is_published', true).order('pillar').order('title'),
+    ])
+    if (sessionsRes.error) setNotice(sessionsRes.error.message)
+    setHistory(sessionsRes.data ?? [])
+    setLedger(ledgerRes.data ?? [])
+    setNotes(notesRes.data ?? [])
+  }, [])
+
+  useEffect(() => {
+    if (!supabase) { setAuthLoading(false); return }
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session)
+      setUser(data.session?.user ?? null)
+      if (data.session?.user) void refreshData(data.session.user)
+      setAuthLoading(false)
+    })
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession)
+      setUser(nextSession?.user ?? null)
+      if (nextSession?.user) void refreshData(nextSession.user)
+      else { setHistory([]); setLedger([]); setNotes([]) }
+    })
+    return () => listener.subscription.unsubscribe()
+  }, [refreshData])
+
+  useEffect(() => {
+    if (!testSessionId || result) return
+    const timer = window.setInterval(() => setTimeLeft(value => Math.max(0, value - 1)), 1000)
+    return () => window.clearInterval(timer)
+  }, [testSessionId, result])
+
+  useEffect(() => {
+    if (!testSessionId || result) return
+    const q = testQuestions[activeIndex]
+    if (!q) return
+    const timer = window.setInterval(() => setSecondsByQuestion(prev => ({ ...prev, [q.id]: (prev[q.id] ?? 0) + 1 })), 1000)
+    return () => window.clearInterval(timer)
+  }, [testSessionId, result, activeIndex, testQuestions])
+
+  const finishTest = useCallback(async () => {
+    if (!supabase || !testSessionId || submitLock.current || !user) return
+    submitLock.current = true
+    setLoading(true)
+    try {
+      const rows = testQuestions.map(q => ({
+        session_id: testSessionId, question_id: q.id,
+        selected_index: answers[q.id] ?? null,
+        marked_for_review: Boolean(marked[q.id]),
+        time_spent_seconds: secondsByQuestion[q.id] ?? 0,
+        answered_at: answers[q.id] === undefined ? null : new Date().toISOString(),
+      }))
+      const { error: saveError } = await supabase.from('test_responses').upsert(rows, { onConflict: 'session_id,question_id' })
+      if (saveError) throw saveError
+      const duration = testStartedAt ? Math.max(0, Math.floor((Date.now() - testStartedAt) / 1000)) : 0
+      const { error: durationError } = await supabase.from('test_sessions').update({ duration_seconds: duration }).eq('id', testSessionId).eq('user_id', user.id)
+      if (durationError) throw durationError
+      const { data, error } = await supabase.rpc('grade_test_session', { p_session_id: testSessionId })
+      if (error) throw error
+      setResult(data as TestResult)
+      setNotice('Test submitted. Your score and explanations are now available.')
+      await refreshData(user)
+    } catch (error: any) {
+      setNotice(error.message ?? 'Unable to submit this test. Your answers are still on this screen.')
+      submitLock.current = false
+    } finally { setLoading(false) }
+  }, [answers, marked, refreshData, secondsByQuestion, testQuestions, testSessionId, testStartedAt, user])
+
+  useEffect(() => {
+    if (testSessionId && timeLeft === 0 && !result) void finishTest()
+  }, [timeLeft, testSessionId, result, finishTest])
+
+  async function authenticate(event: React.FormEvent) {
+    event.preventDefault()
+    if (!supabase) return
+    setAuthError('')
+    setLoading(true)
+    const response = authMode === 'signup'
+      ? await supabase.auth.signUp({ email, password, options: { data: { full_name: fullName } } })
+      : await supabase.auth.signInWithPassword({ email, password })
+    setLoading(false)
+    if (response.error) setAuthError(response.error.message)
+    else if (authMode === 'signup' && !response.data.session) setAuthError('Account created. Check your email to confirm the address, then sign in.')
+  }
+
+  async function startTest(mode: Mode, pillar?: Pillar) {
+    if (!supabase || !user) return
+    setLoading(true); setNotice(''); setResult(null); submitLock.current = false
+    try {
+      const [qRes, lRes] = await Promise.all([
+        supabase.from('questions').select('id,pillar,subtopic,source_tag,difficulty,stem,options').eq('is_active', true).limit(2500),
+        supabase.from('user_question_ledger').select('question_id,status,attempts_count,is_bookmarked').eq('user_id', user.id),
+      ])
+      if (qRes.error) throw qRes.error
+      if (lRes.error) throw lRes.error
+      const pool = (qRes.data ?? []) as Question[]
+      const userLedger = lRes.data ?? []
+      const ledgerById = new Map(userLedger.map(row => [row.question_id, row]))
+      let chosen: Question[] = []
+      let blueprint: Record<string, number> = {}
+      if (mode === 'mistake_vault' || mode === 'bookmarked') {
+        const ids = new Set(userLedger.filter(row => mode === 'mistake_vault' ? row.status === 'needs_review' : row.is_bookmarked).map(row => row.question_id))
+        chosen = shuffle(pool.filter(q => ids.has(q.id))).slice(0, 50)
+      } else {
+        blueprint = mode === 'full_mock' ? FULL_BLUEPRINT : mode === 'daily_drill' ? DRILL_BLUEPRINT : { [pillar ?? selectedPillar]: 20 }
+        for (const section of SECTIONS) {
+          const target = blueprint[section.id] ?? 0
+          if (!target) continue
+          const sectionPool = pool.filter(q => q.pillar === section.id)
+          const unseen = sectionPool.filter(q => !ledgerById.has(q.id))
+          const fallback = sectionPool.filter(q => ledgerById.has(q.id))
+          const available = [...shuffle(unseen), ...shuffle(fallback)]
+          chosen.push(...available.slice(0, target))
+        }
+      }
+      if (chosen.length === 0) throw new Error('No questions are available for this mode yet. Add approved questions to the Supabase questions bank first.')
+      if (mode === 'full_mock' && chosen.length !== 100) throw new Error(`Full mock requires 100 active questions. The bank currently supplies ${chosen.length} for the exact blueprint. Add the missing questions before starting a full mock.`)
+      chosen = shuffle(chosen)
+      const { data: created, error: createError } = await supabase.from('test_sessions').insert({
+        user_id: user.id, mode, total_questions: chosen.length,
+        blueprint_snapshot: blueprint,
+      }).select('id').single()
+      if (createError) throw createError
+      setTestQuestions(chosen); setTestSessionId(created.id); setTestMode(mode)
+      setActiveIndex(0); setAnswers({}); setMarked({}); setSecondsByQuestion({})
+      setTimeLeft(mode === 'full_mock' ? 7200 : Math.max(1800, chosen.length * 60))
+      setTestStartedAt(Date.now()); setView('practice')
+    } catch (error: any) { setNotice(error.message ?? 'Could not start test.') }
+    finally { setLoading(false) }
+  }
+
+  async function saveCurrentResponse(questionId: string, selected?: number, review?: boolean) {
+    if (!supabase || !testSessionId) return
+    const nextAnswer = selected ?? answers[questionId] ?? null
+    const nextMarked = review ?? Boolean(marked[questionId])
+    const { error } = await supabase.from('test_responses').upsert({
+      session_id: testSessionId, question_id: questionId, selected_index: nextAnswer,
+      marked_for_review: nextMarked, time_spent_seconds: secondsByQuestion[questionId] ?? 0,
+      answered_at: nextAnswer === null ? null : new Date().toISOString(),
+    }, { onConflict: 'session_id,question_id' })
+    if (error) setNotice(error.message)
+  }
+
+  function chooseAnswer(questionId: string, option: number) {
+    setAnswers(prev => ({ ...prev, [questionId]: option }))
+    void saveCurrentResponse(questionId, option)
+  }
+  function toggleMarked(questionId: string) {
+    const next = !marked[questionId]
+    setMarked(prev => ({ ...prev, [questionId]: next }))
+    void saveCurrentResponse(questionId, undefined, next)
+  }
+
+  const activeQuestion = testQuestions[activeIndex]
+  const answeredCount = Object.keys(answers).length
+  const markedCount = Object.values(marked).filter(Boolean).length
+  const averageScore = history.length ? Math.round(history.reduce((sum, row) => sum + Number(row.score_percent ?? 0), 0) / history.length) : 0
+  const totalSolved = ledger.reduce((sum, row) => sum + Number(row.attempts_count ?? 0), 0)
+  const accuracy = ledger.reduce((sum, row) => sum + Number(row.correct_count ?? 0), 0)
+  const accuracyRate = totalSolved ? Math.round((accuracy / totalSolved) * 100) : 0
+  const filteredNotes = useMemo(() => notes.filter(note => `${note.title} ${note.subtopic} ${note.content_md}`.toLowerCase().includes(noteSearch.toLowerCase())), [notes, noteSearch])
+
+  async function handleImport(file?: File) {
+    if (!supabase || !file) return
+    setImportBusy(true); setImportReport('')
+    Papa.parse<Record<string, string>>(file, {
+      header: true, skipEmptyLines: true,
+      complete: async ({ data, errors }) => {
+        if (errors.length) { setImportReport(errors[0].message); setImportBusy(false); return }
+        try {
+          const payload = data.filter(row => row.stem?.trim()).map(row => ({
+            ...row, options: [row.option_a, row.option_b, row.option_c, row.option_d],
+            correct_index: Number(row.correct_index),
+            option_explanations: row.option_explanations ? JSON.parse(row.option_explanations) : {},
+          }))
+          const { data: count, error } = await supabase.rpc('admin_import_questions', { p_questions: payload })
+          if (error) throw error
+          setImportReport(`Imported ${count} question(s). The RPC permits users with app_metadata.role = admin only.`)
+        } catch (error: any) { setImportReport(error.message ?? 'Import failed.') }
+        finally { setImportBusy(false) }
+      },
+    })
+  }
+
+  function exportHistory() {
+    const rows = [['Date','Mode','Questions','Correct','Score %','Duration (seconds)'], ...history.map(row => [row.completed_at, row.mode, row.total_questions, row.correct_answers, row.score_percent, row.duration_seconds])]
+    const csv = rows.map(row => row.map(cell => `"${String(cell ?? '').replaceAll('"','""')}"`).join(',')).join('\n')
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+    const a = document.createElement('a'); a.href = url; a.download = 'nts-test-history.csv'; a.click(); URL.revokeObjectURL(url)
+  }
+
+  if (authLoading) return <div className="center-screen"><div className="spinner" />Loading your study space…</div>
+  if (!isSupabaseConfigured || !supabase) return <div className="config-screen"><div className="config-card"><div className="brand-mark"><GraduationCap /></div><p className="eyebrow">NTS PHARMACIST PREPARATION</p><h1>Connect your study workspace</h1><p>The application scaffold is ready. Add your Supabase project URL and publishable (or legacy anon) key to a local <code>.env</code> file to enable authentication and data access.</p><pre>VITE_SUPABASE_URL=https://jcqrnleaifhkbgkkpsxu.supabase.co<br/>VITE_SUPABASE_ANON_KEY=your_publishable_key</pre><p className="muted">Never place a service_role or secret key in frontend environment variables.</p></div></div>
+  if (!session || !user) return <div className="auth-screen"><div className="auth-aside"><div className="brand-lockup"><span className="brand-mark"><GraduationCap /></span><span>NTS <b>PHARMACIST PREP</b></span></div><div className="auth-copy"><p className="eyebrow">PREPARE WITH PURPOSE</p><h1>Turn your preparation into measurable progress.</h1><p>A structured Pharm-D practice environment built around the 100-MCQ NTS blueprint.</p><div className="auth-stat-row"><div><strong>100</strong><span>MCQs per mock</span></div><div><strong>120</strong><span>Minutes</span></div><div><strong>08</strong><span>Exam sections</span></div></div></div><p className="auth-foot">Your practice history stays linked to your account.</p></div><div className="auth-panel"><form className="auth-card" onSubmit={authenticate}><p className="eyebrow">{authMode === 'signin' ? 'WELCOME BACK' : 'CREATE YOUR ACCOUNT'}</p><h2>{authMode === 'signin' ? 'Sign in to continue' : 'Create your study account'}</h2><p className="muted">Use your email and password to access your saved tests and progress.</p>{authMode === 'signup' && <label>Full name<input value={fullName} onChange={e => setFullName(e.target.value)} required placeholder="Your full name" /></label>}<label>Email address<input type="email" value={email} onChange={e => setEmail(e.target.value)} required placeholder="name@example.com" /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} minLength={6} required placeholder="At least 6 characters" /></label>{authError && <div className="alert">{authError}</div>}<button className="primary-btn full" disabled={loading}>{loading ? 'Please wait…' : authMode === 'signin' ? 'Sign in' : 'Create account'} <ArrowRight size={17} /></button><p className="switch-auth">{authMode === 'signin' ? 'New to the portal?' : 'Already registered?'} <button type="button" onClick={() => { setAuthMode(authMode === 'signin' ? 'signup' : 'signin'); setAuthError('') }}>{authMode === 'signin' ? 'Create an account' : 'Sign in'}</button></p></form></div></div>
+
+  if (testSessionId && !result && activeQuestion) return <div className="exam-shell"><header className="exam-top"><button className="icon-btn" onClick={() => setNotice('Your current attempt remains saved. Submit it before leaving to receive a score.')}><ArrowLeft /></button><div><b>{labels[testMode]}</b><span>{testQuestions.length} questions · {testMode === 'full_mock' ? 'NTS full-paper format' : 'Practice session'}</span></div><div className={timeLeft < 300 ? 'timer urgent' : 'timer'}><Clock3 size={17} />{fmtTime(timeLeft)}</div><button className="primary-btn" onClick={() => void finishTest()} disabled={loading}>{loading ? 'Submitting…' : 'Submit test'}</button></header>{notice && <div className="notice exam-notice">{notice}</div>}<div className="exam-layout"><main className="question-area"><div className="question-meta"><span>{pretty(activeQuestion.pillar)}</span><span>{activeQuestion.difficulty}</span><span>{activeQuestion.source_tag === 'past_paper_pattern' ? 'Past-paper pattern' : pretty(activeQuestion.source_tag)}</span></div><div className="question-heading"><div><p className="eyebrow">QUESTION {activeIndex + 1} OF {testQuestions.length}</p><h1>{activeQuestion.stem}</h1></div><button className={marked[activeQuestion.id] ? 'mark-btn active' : 'mark-btn'} onClick={() => toggleMarked(activeQuestion.id)}><Flag size={16} /> {marked[activeQuestion.id] ? 'Marked' : 'Mark for review'}</button></div><div className="options-list">{(activeQuestion.options ?? []).map((option, index) => <button key={index} className={answers[activeQuestion.id] === index ? 'option selected' : 'option'} onClick={() => chooseAnswer(activeQuestion.id, index)}><span className="option-letter">{String.fromCharCode(65 + index)}</span><span>{option}</span>{answers[activeQuestion.id] === index && <Check className="option-check" size={18} />}</button>)}</div><div className="exam-controls"><button className="secondary-btn" disabled={activeIndex === 0} onClick={() => setActiveIndex(v => v - 1)}><ArrowLeft size={16} /> Previous</button><div className="question-position">{activeIndex + 1} / {testQuestions.length}</div><button className="primary-btn" disabled={activeIndex === testQuestions.length - 1} onClick={() => setActiveIndex(v => v + 1)}>Next <ArrowRight size={16} /></button></div></main><aside className="question-palette"><div className="palette-head"><div><b>Question palette</b><span>Jump to any question</span></div><button className="icon-btn" onClick={() => setNotice('Palette status: green = answered, amber = review, outline = unanswered.')}><CircleHelp size={17} /></button></div><div className="palette-stats"><span><i className="dot answered" />{answeredCount} Answered</span><span><i className="dot review" />{markedCount} Review</span><span><i className="dot" />{testQuestions.length - answeredCount} Unanswered</span></div><div className="palette-grid">{testQuestions.map((q, index) => <button key={q.id} onClick={() => setActiveIndex(index)} className={`palette-item ${answers[q.id] !== undefined ? 'is-answered' : ''} ${marked[q.id] ? 'is-marked' : ''} ${activeIndex === index ? 'is-current' : ''}`}>{index + 1}</button>)}</div><div className="palette-bottom"><div><span>Completion</span><b>{Math.round((answeredCount / testQuestions.length) * 100)}%</b></div><div className="progress-track"><span style={{ width: `${(answeredCount / testQuestions.length) * 100}%` }} /></div><button className="submit-outline" onClick={() => void finishTest()} disabled={loading}>Finish and submit</button></div></aside></div></div>
+
+  if (result) return <div className="result-page"><header className="exam-top"><div className="brand-lockup"><span className="brand-mark"><GraduationCap /></span><span>NTS <b>PHARMACIST PREP</b></span></div><button className="primary-btn" onClick={() => { setTestSessionId(null); setResult(null); setView('overview'); setNotice('Result saved to your account history.'); }}>Back to dashboard <ArrowRight size={16} /></button></header><main className="result-content"><p className="eyebrow">TEST COMPLETED</p><h1>Your performance report</h1><div className="result-hero"><div className="score-ring" style={{ '--score': `${Number(result.session?.score_percent ?? 0)}%` } as React.CSSProperties}><div><strong>{Math.round(Number(result.session?.score_percent ?? 0))}%</strong><span>Overall score</span></div></div><div className="result-summary"><h2>{Number(result.session?.score_percent ?? 0) >= 80 ? 'Strong performance' : Number(result.session?.score_percent ?? 0) >= 60 ? 'Good progress' : 'Keep building your foundation'}</h2><p>{result.session?.correct_answers ?? 0} correct out of {result.session?.total_questions ?? testQuestions.length} questions. Review the explanations below and add weak areas to your revision cycle.</p><div className="result-metrics"><div><b>{result.session?.correct_answers ?? 0}</b><span>Correct</span></div><div><b>{result.session?.total_questions - result.session?.correct_answers}</b><span>Incorrect / blank</span></div><div><b>{fmtTime(result.session?.duration_seconds ?? 0)}</b><span>Time used</span></div></div></div></div><h2 className="section-title">Section performance</h2><div className="section-results">{SECTIONS.map(section => { const row = result.breakdown?.[section.id]; return <div className="section-result" key={section.id}><div><span>{section.label}</span><b>{row ? `${row.correct}/${row.total} · ${Math.round(row.percent)}%` : '—'}</b></div><div className="progress-track"><span style={{ width: `${row?.percent ?? 0}%`, background: section.color }} /></div></div> })}</div><h2 className="section-title">Answer review</h2><div className="review-list">{(result.answers ?? []).map((answer: any, index: number) => <article className="review-card" key={answer.question_id}><div className="review-top"><span>Q{index + 1} · {pretty(answer.pillar)}</span><span className={answer.selected_index === answer.correct_index ? 'correct-tag' : 'wrong-tag'}>{answer.selected_index === answer.correct_index ? 'Correct' : 'Review'}</span></div><h3>{answer.stem}</h3><p><b>Your answer:</b> {answer.selected_index == null ? 'Not answered' : `${String.fromCharCode(65 + answer.selected_index)}. ${answer.options?.[answer.selected_index] ?? ''}`}</p><p><b>Correct answer:</b> {String.fromCharCode(65 + answer.correct_index)}. {answer.options?.[answer.correct_index]}</p>{answer.explanation && <p className="explanation">{answer.explanation}</p>}{answer.option_explanations && <div className="distractors">{Object.entries(answer.option_explanations).map(([key, value]) => <p key={key}><b>{key.toUpperCase()}:</b> {String(value)}</p>)}</div>}</article>)}</div></main></div>
+
+  return <div className="app-shell"><aside className={mobileNav ? 'sidebar open' : 'sidebar'}><div className="brand-lockup"><span className="brand-mark"><GraduationCap /></span><span>NTS <b>PHARMACIST PREP</b></span></div><div className="sidebar-label">WORKSPACE</div><nav>{([{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'practice', label: 'Test practice', icon: Target }, { id: 'notes', label: 'Revision notes', icon: BookOpen }, { id: 'analytics', label: 'Performance', icon: BarChart3 }, { id: 'import', label: 'Question import', icon: Upload }] as const).map(item => <button key={item.id} className={view === item.id ? 'nav-item active' : 'nav-item'} onClick={() => { setView(item.id); setMobileNav(false); setTestSessionId(null); }}><item.icon size={18} />{item.label}</button>)}</nav><div className="sidebar-bottom"><div className="user-mini"><div className="avatar">{(user.user_metadata?.full_name ?? user.email ?? 'U').slice(0,1).toUpperCase()}</div><div><b>{user.user_metadata?.full_name ?? 'Student account'}</b><span>{user.email}</span></div></div><button className="nav-item logout" onClick={() => void supabase.auth.signOut()}><LogOut size={17} /> Sign out</button></div></aside><div className="main-column"><header className="topbar"><button className="icon-btn mobile-menu" onClick={() => setMobileNav(v => !v)}><Menu /></button><div><span className="breadcrumb">NTS PREPARATION /</span><b>{view === 'overview' ? 'Overview' : view === 'practice' ? 'Test practice' : view === 'notes' ? 'Revision notes' : view === 'analytics' ? 'Performance' : 'Question import'}</b></div><div className="topbar-right"><span className="secure-pill"><ShieldCheck size={15} /> Synced workspace</span><div className="avatar">{(user.user_metadata?.full_name ?? user.email ?? 'U').slice(0,1).toUpperCase()}</div></div></header>{notice && <div className="notice"><span>{notice}</span><button onClick={() => setNotice('')}><X size={15} /></button></div>}<main className="page-content">
+  {view === 'overview' && <><div className="welcome-row"><div><p className="eyebrow">YOUR STUDY WORKSPACE</p><h1>Good preparation starts with a plan.</h1><p className="muted">Build consistency, identify weak sections and get exam-ready one session at a time.</p></div><button className="primary-btn" onClick={() => setView('practice')}><Play size={16} /> Start a test</button></div><div className="stat-grid"><div className="stat-card"><div className="stat-icon purple"><Target /></div><span>Questions attempted</span><strong>{totalSolved.toLocaleString()}</strong><small>Across all sessions</small></div><div className="stat-card"><div className="stat-icon green"><Activity /></div><span>Lifetime accuracy</span><strong>{accuracyRate}%</strong><small>Correct answers / attempts</small></div><div className="stat-card"><div className="stat-icon amber"><BarChart3 /></div><span>Average mock score</span><strong>{averageScore}%</strong><small>{history.length} completed tests</small></div><div className="stat-card"><div className="stat-icon blue"><Bookmark /></div><span>Saved for revision</span><strong>{ledger.filter(row => row.is_bookmarked).length}</strong><small>Bookmarked questions</small></div></div><div className="content-grid"><section className="panel practice-panel"><div className="panel-heading"><div><p className="eyebrow">PRACTICE MODES</p><h2>Choose your next session</h2></div><Sparkles size={19} /></div><div className="mode-list"><button className="mode-card featured" onClick={() => void startTest('full_mock')} disabled={loading}><span className="mode-icon"><GraduationCap /></span><span className="mode-copy"><b>Full NTS Mock Test</b><small>100 MCQs · 120 minutes · exact exam blueprint</small></span><ArrowRight /></button><button className="mode-card" onClick={() => void startTest('daily_drill')} disabled={loading}><span className="mode-icon"><TimerReset /></span><span className="mode-copy"><b>Daily Quick Drill</b><small>50 MCQs · balanced across all 8 sections</small></span><ArrowRight /></button><button className="mode-card" onClick={() => { setView('practice'); }}><span className="mode-icon"><FlaskConical /></span><span className="mode-copy"><b>Subject-wise Practice</b><small>Focus on one section and strengthen concepts</small></span><ArrowRight /></button><button className="mode-card" onClick={() => void startTest('mistake_vault')}><span className="mode-icon"><CircleHelp /></span><span className="mode-copy"><b>Wrong Answer Vault</b><small>Revisit questions that need another attempt</small></span><ArrowRight /></button></div></section><section className="panel blueprint-panel"><div className="panel-heading"><div><p className="eyebrow">EXAM BLUEPRINT</p><h2>100-MCQ distribution</h2></div><span className="blueprint-total">100</span></div>{SECTIONS.map(section => <div className="blueprint-row" key={section.id}><span className="blueprint-dot" style={{ background: section.color }} /><span>{section.label}</span><b>{section.count}</b></div>)}<div className="blueprint-foot"><span>Pharm-D core</span><b>70 MCQs</b><span>Reasoning & English</span><b>30 MCQs</b></div></section></div><section className="panel recent-panel"><div className="panel-heading"><div><p className="eyebrow">RECENT ACTIVITY</p><h2>Your latest test sessions</h2></div><button className="text-btn" onClick={() => setView('analytics')}>View analytics <ArrowRight size={15} /></button></div>{history.length ? <div className="history-table"><div className="history-head"><span>Test</span><span>Date</span><span>Questions</span><span>Score</span></div>{history.slice(0,5).map(row => <div className="history-row" key={row.id}><b>{labels[row.mode as Mode] ?? pretty(row.mode)}</b><span>{new Date(row.completed_at).toLocaleDateString()}</span><span>{row.total_questions}</span><strong>{Math.round(Number(row.score_percent ?? 0))}%</strong></div>)}</div> : <div className="empty-state"><div className="empty-icon"><BarChart3 /></div><b>Your first result will appear here</b><span>Complete a test to start building your performance history.</span></div>}</section></>}
+
+  {view === 'practice' && <><div className="page-heading"><div><p className="eyebrow">EXAM SIMULATOR</p><h1>Practice your way to mastery.</h1><p className="muted">Full-paper navigation, answer palette, timed sessions and post-test explanations.</p></div></div><div className="practice-tiles"><button className="practice-tile dark" onClick={() => void startTest('full_mock')}><span className="tile-icon"><GraduationCap /></span><b>Full NTS Mock</b><span>100 questions · 120 minutes</span><small>Exact eight-section blueprint</small><ArrowRight /></button><button className="practice-tile" onClick={() => void startTest('daily_drill')}><span className="tile-icon"><TimerReset /></span><b>Daily Quick Drill</b><span>50 questions · 8 sections</span><small>Balanced daily practice</small><ArrowRight /></button><button className="practice-tile" onClick={() => void startTest('mistake_vault')}><span className="tile-icon"><CircleHelp /></span><b>Wrong Answer Vault</b><span>{ledger.filter(row => row.status === 'needs_review').length} questions due for review</span><small>Reinforce difficult concepts</small><ArrowRight /></button><button className="practice-tile" onClick={() => void startTest('bookmarked')}><span className="tile-icon"><Bookmark /></span><b>Bookmarks</b><span>{ledger.filter(row => row.is_bookmarked).length} saved questions</span><small>Your personal high-yield bank</small><ArrowRight /></button></div><section className="panel subject-picker"><div className="panel-heading"><div><p className="eyebrow">FOCUSED LEARNING</p><h2>Subject-wise practice</h2></div><span className="muted">20 questions per session</span></div><div className="subject-grid">{SECTIONS.map(section => <button className={selectedPillar === section.id ? 'subject-card selected' : 'subject-card'} key={section.id} onClick={() => setSelectedPillar(section.id)}><span className="subject-bubble" style={{ background: section.color }}>{section.short}</span><span><b>{section.label}</b><small>{section.count} questions in full exam</small></span>{selectedPillar === section.id && <Check size={17} />}</button>)}</div><button className="primary-btn" onClick={() => void startTest('subject_focus', selectedPillar)} disabled={loading}>Start {SECTIONS.find(s => s.id === selectedPillar)?.label} practice <ArrowRight size={16} /></button></section></>}
+
+  {view === 'notes' && <><div className="page-heading"><div><p className="eyebrow">REVISION HUB</p><h1>Topic-wise revision notes.</h1><p className="muted">Search concise notes by subject, topic or keyword.</p></div></div><div className="search-box"><Search size={18} /><input value={noteSearch} onChange={e => setNoteSearch(e.target.value)} placeholder="Search notes and topics…" /></div>{filteredNotes.length ? <div className="notes-grid">{filteredNotes.map(note => <article className="panel note-card" key={note.id}><span className="note-subject">{pretty(note.pillar)}</span><h2>{note.title}</h2><p className="muted">{note.subtopic}</p><div className="note-content">{note.content_md}</div><div className="tag-row">{(note.tags ?? []).map((tag: string) => <span key={tag}>{tag}</span>)}</div></article>)}</div> : <div className="panel empty-state notes-empty"><div className="empty-icon"><BookOpen /></div><b>{notes.length ? 'No matching notes' : 'Your revision hub is ready'}</b><span>{notes.length ? 'Try a different search term.' : 'Published revision notes will appear here once added to the Supabase revision_notes table.'}</span></div>}</>}
+
+  {view === 'analytics' && <><div className="page-heading"><div><p className="eyebrow">PERFORMANCE INTELLIGENCE</p><h1>Measure what you improve.</h1><p className="muted">Your results, speed and question mastery in one place.</p></div><button className="secondary-btn" onClick={exportHistory} disabled={!history.length}><Download size={16} /> Export CSV</button></div><div className="stat-grid"><div className="stat-card"><div className="stat-icon purple"><Target /></div><span>Questions attempted</span><strong>{totalSolved}</strong></div><div className="stat-card"><div className="stat-icon green"><Activity /></div><span>Answer accuracy</span><strong>{accuracyRate}%</strong></div><div className="stat-card"><div className="stat-icon amber"><BarChart3 /></div><span>Average test score</span><strong>{averageScore}%</strong></div><div className="stat-card"><div className="stat-icon blue"><Bookmark /></div><span>Wrong / review items</span><strong>{ledger.filter(row => row.status === 'needs_review').length}</strong></div></div><section className="panel recent-panel"><div className="panel-heading"><div><p className="eyebrow">MOCK HISTORY</p><h2>Completed test sessions</h2></div></div>{history.length ? <div className="history-table"><div className="history-head"><span>Test</span><span>Date</span><span>Questions</span><span>Score</span></div>{history.map(row => <div className="history-row" key={row.id}><b>{labels[row.mode as Mode] ?? pretty(row.mode)}</b><span>{new Date(row.completed_at).toLocaleDateString()}</span><span>{row.total_questions}</span><strong>{Math.round(Number(row.score_percent ?? 0))}%</strong></div>)}</div> : <div className="empty-state"><b>No completed tests yet</b><span>Your test history and readiness trend will build as you practise.</span></div>}</section></>}
+
+  {view === 'import' && <><div className="page-heading"><div><p className="eyebrow">QUESTION BANK MANAGEMENT</p><h1>Import your MCQ bank.</h1><p className="muted">Bulk import is restricted by the database to accounts with the admin app-metadata role.</p></div></div><section className="panel import-panel"><div className="import-icon"><FileSpreadsheet /></div><h2>Upload a CSV file</h2><p className="muted">One question per row. Options must be supplied in separate columns; correct_index is zero-based (A = 0, B = 1, C = 2, D = 3).</p><div className="csv-schema"><code>id,pillar,subtopic,source_tag,difficulty,stem,option_a,option_b,option_c,option_d,correct_index,explanation,option_explanations</code></div><div className="import-rules"><span><Check size={15} /> 8 approved subject identifiers</span><span><Check size={15} /> Source tags preserve provenance</span><span><ShieldCheck size={15} /> Correct answers stored in private schema</span></div><label className="upload-btn"><Upload size={17} />{importBusy ? 'Importing…' : 'Choose CSV file'}<input type="file" accept=".csv,text/csv" disabled={importBusy} onChange={e => void handleImport(e.target.files?.[0])} /></label>{importReport && <div className="alert">{importReport}</div>}</section></>}
+</main><footer className="app-footer"><span>NTS Pharmacist Prep · Built around the 100-MCQ blueprint</span><span>Pakistan Standard Time (UTC+05:00)</span></footer></div></div>
+}
