@@ -22,7 +22,7 @@ Full mocks use a 120-minute timer. Daily drills use a balanced 50-question split
 
 1. Copy `.env.example` to `.env`.
 2. Set `VITE_SUPABASE_URL` and the Supabase **publishable key** (or legacy anon key) as `VITE_SUPABASE_ANON_KEY`.
-3. Apply `supabase/migrations/202612140001_exam_engine.sql` in the connected Supabase project's SQL editor (or use the Supabase CLI).
+3. Apply the migrations in `supabase/migrations/` in filename order in the connected Supabase project (or use the Supabase CLI).
 4. Run `npm install`, then `npm run dev`.
 
 Never expose a Supabase `service_role` or secret key in a browser app.
@@ -31,7 +31,8 @@ Never expose a Supabase `service_role` or secret key in a browser app.
 
 - Correct answers and explanations live in `private.question_solutions`, not in the question-bank query.
 - Students can save answer selections but cannot directly update correctness, test scores, or completion status.
-- `grade_test_session` grades only the authenticated user's in-progress test, verifies a complete response set and approved answer keys, and reveals explanations only after submission.
+- Public RPCs are invoker-security wrappers; their privileged implementations live in the non-exposed `private` schema and validate `auth.uid()`.
+- `grade_test_session` verifies the caller owns an in-progress test, checks response completeness and approved answer keys, and reveals explanations only after submission.
 - `admin_import_questions` requires `auth.jwt() -> app_metadata ->> role = admin`. Assign this claim only through a trusted Supabase admin workflow, never from user-editable metadata.
 
 ## CSV import format
@@ -44,4 +45,4 @@ Allowed source tags: `past_paper_pattern,nts_style_original,custom`. Generated q
 
 ## Current implementation status
 
-The initial app scaffold and secure exam-engine migration are included. The question and revision-note tables are empty; populate them before expecting tests or notes to appear. Configure the frontend key and apply the migration before using test submission. A production build has not yet been run from this repository.
+The initial app scaffold and two secure exam-engine migrations are included. The question and revision-note tables are empty; populate them before expecting tests or notes to appear. Configure the frontend key and apply the migrations before using test submission. A production build has not yet been run from this repository.
