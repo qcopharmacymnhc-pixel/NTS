@@ -153,6 +153,22 @@ export default function App() {
     if (testSessionId && timeLeft === 0 && !result) void finishTest()
   }, [timeLeft, testSessionId, result, finishTest])
 
+  useEffect(() => {
+    if (!testSessionId || result) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target && ['INPUT','TEXTAREA','SELECT'].includes(target.tagName)) return
+      if (event.key === 'ArrowRight') { event.preventDefault(); setActiveIndex(v => Math.min(testQuestions.length - 1, v + 1)) }
+      else if (event.key === 'ArrowLeft') { event.preventDefault(); setActiveIndex(v => Math.max(0, v - 1)) }
+      else if (/^[1-4]$/.test(event.key) && testQuestions[activeIndex]) chooseAnswer(testQuestions[activeIndex].id, Number(event.key) - 1)
+      else if (event.key.toLowerCase() === 'r') toggleMarked(testQuestions[activeIndex]?.id)
+      else if (event.key.toLowerCase() === 'b') toggleBookmark(testQuestions[activeIndex]?.id)
+      else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void finishTest() }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [testSessionId, result, activeIndex, testQuestions, answers, marked, bookmarked, secondsByQuestion, finishTest])
+
   async function authenticate(event: React.FormEvent) {
     event.preventDefault()
     if (!supabase) return
