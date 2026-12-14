@@ -9,7 +9,7 @@ do $$ begin create type public.ntsp_difficulty as enum ('easy','moderate','hard'
 exception when duplicate_object then null; end $$;
 do $$ begin create type public.ntsp_ledger_status as enum ('unseen','mastered','needs_review');
 exception when duplicate_object then null; end $$;
-do $$ begin create type public.ntsp_test_mode as enum ('daily_drill','full_mock','subject_focus','mistake_vault','bookmarked');
+do $$ begin create type public.ntsp_test_mode as enum ('daily_drill','full_mock','subject_focus','mistake_vault','bookmarked','due_review');
 exception when duplicate_object then null; end $$;
 do $$ begin create type public.ntsp_session_status as enum ('in_progress','completed','abandoned');
 exception when duplicate_object then null; end $$;
