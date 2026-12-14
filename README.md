@@ -1,8 +1,8 @@
 # NTS Pharmacist Prep
 
-A React + TypeScript study portal for the NTS Pharmacist / Pharm-D 100-MCQ blueprint.
+A React + TypeScript preparation portal for the NTS Pharmacist / Pharm-D test. It is seeded with an original 100-question starter bank and eight subject revision sheets.
 
-## Exam blueprint
+## Exact 100-MCQ blueprint
 
 | Section | Questions |
 |---|---:|
@@ -16,33 +16,70 @@ A React + TypeScript study portal for the NTS Pharmacist / Pharm-D 100-MCQ bluep
 | Analytical Reasoning | 10 |
 | **Total** | **100** |
 
-Full mocks use a 120-minute timer. Daily drills use a balanced 50-question split. The exam UI supports A–D selection, a question palette, review flags, previous/next navigation, autosaving and submission-time answer review.
+Full mocks use a 120-minute timer. Daily drills use 50 questions (7 from each 14-question subject and 5 from each 10-question reasoning section).
+
+## Implemented study features
+
+- Supabase email/password authentication and user-specific progress.
+- Full-paper exam interface: A–D answers, question palette, previous/next, review flags, keyboard navigation and autosaving.
+- Keyboard shortcuts: **←/→** navigate, **1–4** choose an answer, **R** mark for review, **B** bookmark, **Ctrl+Enter** submit.
+- Full mock, daily drill, subject practice, wrong-answer vault, bookmarks and due spaced-repetition practice.
+- Answers and explanations are revealed only after submission.
+- Section results, average time per question, recent mock readiness estimate (shown after at least three full mocks), 28-day activity heatmap and Pakistan-time study streak.
+- Spaced repetition: 3-day, 7-day, 14-day and 30-day review intervals. Due mastered questions re-enter the review queue at the 30-day interval.
+- CSV, XLSX and PDF exports for test history/scorecards and wrong-answer records.
+- Searchable revision notes for all eight sections.
+- Admin-only CSV import with stable question IDs and source-reference support.
+
+## Seed content and provenance
+
+- `supabase/seed.sql` contains the 100 original NTS-style MCQs and eight revision sheets.
+- Every question has a permanent ID, subject, subtopic, difficulty, source tag and source reference.
+- All starter MCQs are tagged `nts_style_original`; they are not represented as verbatim recalled NTS past-paper questions.
+- Correct indices, explanations and option notes are stored in `private.question_solutions`, not returned by the normal question-bank query.
+- The seed uses public references including WHO, DRAP, NLM DailyMed, NCBI Bookshelf, OpenStax, Purdue OWL and Khan Academy. Content is paraphrased and newly authored.
 
 ## Setup
 
-1. Copy `.env.example` to `.env`.
-2. Set `VITE_SUPABASE_URL` and the Supabase **publishable key** (or legacy anon key) as `VITE_SUPABASE_ANON_KEY`.
-3. Apply the migrations in `supabase/migrations/` in filename order in the connected Supabase project (or use the Supabase CLI).
-4. Run `npm install`, then `npm run dev`.
+The current Supabase project URL and **publishable** key are configured in `.env.development` and `.env.production`. These are browser-safe public credentials. `.env.example` is provided for local overrides.
 
-Never expose a Supabase `service_role` or secret key in a browser app.
+1. Install dependencies: `npm ci` (or `npm install` if no lockfile is present yet).
+2. Start locally: `npm run dev`.
+3. Build: `npm run build`.
+4. For a fresh Supabase project, apply `supabase/migrations/` in timestamp order, then run `supabase/seed.sql` in the SQL editor.
+
+**Never put a Supabase service-role or secret key in frontend environment variables.** Supabase publishable keys are designed for browser use; row-level security and least-privilege grants are the security boundary.
 
 ## Database security
 
-- Correct answers and explanations live in `private.question_solutions`, not in the question-bank query.
-- Students can save answer selections but cannot directly update correctness, test scores, or completion status.
-- Public RPCs are invoker-security wrappers; their privileged implementations live in the non-exposed `private` schema and validate `auth.uid()`.
-- `grade_test_session` verifies the caller owns an in-progress test, checks response completeness and approved answer keys, and reveals explanations only after submission.
-- `admin_import_questions` requires `auth.jwt() -> app_metadata ->> role = admin`. Assign this claim only through a trusted Supabase admin workflow, never from user-editable metadata.
+- Correct answers and explanations live in the non-exposed `private.question_solutions` schema.
+- Student clients can update their own answer selections, timing, review flags and bookmarks; they cannot write correctness, scores, completion status, mastery counters or streak values.
+- Public RPCs use invoker security and call narrowly scoped implementations in the private schema.
+- `grade_test_session` checks authentication, session ownership, in-progress status, response completeness and answer-key availability before grading.
+- `admin_import_questions` requires trusted `app_metadata.role = admin`. Assign this claim only through a trusted Supabase admin process, never user-editable metadata.
+- User ledger, profiles, sessions and responses have row-level security and ownership checks.
 
 ## CSV import format
 
-Required headers: `id,pillar,subtopic,source_tag,difficulty,stem,option_a,option_b,option_c,option_d,correct_index,explanation,option_explanations`.
+Required headers:
+
+`id,pillar,subtopic,source_tag,difficulty,stem,option_a,option_b,option_c,option_d,correct_index,explanation,option_explanations,source_reference`
 
 Allowed pillars: `pharmaceutics,pharm_chemistry,pharmacology,pharmacognosy,pharmacy_practice,english,quantitative,analytical`.
 
-Allowed source tags: `past_paper_pattern,nts_style_original,custom`. Generated questions should use `nts_style_original`. `correct_index` is zero-based (A=0 through D=3). `option_explanations` may be a JSON object keyed by option letter.
+Allowed source tags: `past_paper_pattern,nts_style_original,custom`. Generated items should use `nts_style_original`. `correct_index` is zero-based (A=0 through D=3). `option_explanations` is an optional JSON object keyed by option letter. `source_reference` is an optional source URL or citation string.
 
-## Current implementation status
+## Dependency and build checks
 
-The initial app scaffold and two secure exam-engine migrations are included. The question and revision-note tables are empty; populate them before expecting tests or notes to appear. Configure the frontend key and apply the migrations before using test submission. A production build has not yet been run from this repository.
+Vite has been upgraded from 6.3.5 to 6.4.6 to address the high-severity audit finding. GitHub Actions now runs `npm audit --audit-level=high` and the TypeScript/Vite production build. The workflow generates and commits the npm lockfile on feature-branch pushes.
+
+## Source references for the starter content
+
+- [WHO Model List of Essential Medicines 2025](https://www.who.int/publications/i/item/B09474)
+- [DRAP Pharmacovigilance](https://www.dra.gov.pk/pharmacovigilance/)
+- [NLM DailyMed](https://dailymed.nlm.nih.gov/dailymed/)
+- [NCBI Bookshelf — Drug Bioavailability](https://www.ncbi.nlm.nih.gov/books/NBK557852/)
+- [OpenStax Organic Chemistry — Organic Acids and Bases](https://openstax.org/books/organic-chemistry/pages/2-10-organic-acids-and-organic-bases)
+- [Purdue OWL Grammar](https://owl.purdue.edu/owl/general_writing/grammar/index.html)
+- [OpenStax College Algebra](https://openstax.org/details/books/college-algebra-2e)
+- [Khan Academy Statistics and Probability](https://www.khanacademy.org/math/statistics-probability)
