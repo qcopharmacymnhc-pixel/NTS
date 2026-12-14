@@ -188,7 +188,7 @@ export default function App() {
     try {
       const [qRes, lRes] = await Promise.all([
         supabase.from('questions').select('id,pillar,subtopic,source_tag,difficulty,stem,options').eq('is_active', true).limit(2500),
-        supabase.from('user_question_ledger').select('question_id,status,attempts_count,is_bookmarked,next_review_at').eq('user_id', user.id),
+        supabase.from('user_question_ledger').select('question_id,status,attempts_count,correct_count,is_bookmarked,next_review_at').eq('user_id', user.id),
       ])
       if (qRes.error) throw qRes.error
       if (lRes.error) throw lRes.error
