@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Session, User } from '@supabase/supabase-js'
 import Papa from 'papaparse'
-import ExcelJS from 'exceljs'
+import { strToU8, zipSync } from 'fflate'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import {
   Activity, ArrowLeft, ArrowRight, BarChart3, BookOpen, Bookmark, Check,
@@ -324,15 +324,43 @@ export default function App() {
     downloadFile(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'nts-test-history.csv')
   }
 
+  function makeXlsx(sheetName: string, rows: Array<Array<string | number | null | undefined>>) {
+    const esc = (value: string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&apos;")
+    const colName = (index: number) => {
+      let n = index + 1, out = ''
+      while (n > 0) { const rem = (n - 1) % 26; out = String.fromCharCode(65 + rem) + out; n = Math.floor((n - 1) / 26) }
+      return out
+    }
+    const xmlRows = rows.map((row, ri) => {
+      const cells = row.map((value, ci) => {
+        const ref = `${colName(ci)}${ri + 1}`
+        if (typeof value === 'number' && Number.isFinite(value)) return `<c r="${ref}"><v>${value}</v></c>`
+        const text = value == null ? '' : String(value)
+        return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${esc(text)}</t></is></c>`
+      }).join('')
+      return `<row r="${ri + 1}">${cells}</row>`
+    }).join('')
+    const maxCols = Math.max(1, ...rows.map(row => row.length))
+    const safeName = sheetName.replace(/[\\/*?:\[\]]/g, ' ').slice(0,31) || 'Sheet1'
+    const lastCell = `${colName(maxCols - 1)}${Math.max(1, rows.length)}`
+    const files: Record<string, Uint8Array> = {
+      '[Content_Types].xml': strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`),
+      '_rels/.rels': strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>`),
+      'xl/workbook.xml': strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${esc(safeName)}" sheetId="1" r:id="rId1"/></sheets></workbook>`),
+      'xl/_rels/workbook.xml.rels': strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`),
+      'xl/styles.xml': strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`),
+      'xl/worksheets/sheet1.xml': strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:${lastCell}"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="18"/><sheetData>${xmlRows}</sheetData><autoFilter ref="A1:${lastCell}"/></worksheet>`),
+      'docProps/core.xml': strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>NTS Pharmacist Prep Export</dc:title><dc:creator>NTS Pharmacist Prep</dc:creator></cp:coreProperties>`),
+      'docProps/app.xml': strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>NTS Pharmacist Prep</Application></Properties>`)
+    }
+    return zipSync(files, { level: 6 })
+  }
+
   async function exportHistoryXlsx() {
-    const workbook = new ExcelJS.Workbook()
-    const sheet = workbook.addWorksheet('Test history')
-    sheet.addRow(['Date','Mode','Questions','Correct','Score %','Duration (seconds)'])
-    history.forEach(row => sheet.addRow([row.completed_at ? new Date(row.completed_at).toLocaleString() : '', labels[row.mode as Mode] ?? row.mode, row.total_questions, row.correct_answers, Number(row.score_percent ?? 0), row.duration_seconds]))
-    sheet.getRow(1).font = { bold: true }
-    sheet.columns = [{width:24},{width:24},{width:14},{width:12},{width:12},{width:22}]
-    const buffer = await workbook.xlsx.writeBuffer()
-    downloadFile(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'nts-test-history.xlsx')
+    const rows: Array<Array<string | number | null | undefined>> = [['Date','Mode','Questions','Correct','Score %','Duration (seconds)']]
+    history.forEach(row => rows.push([row.completed_at ? new Date(row.completed_at).toLocaleString() : '', labels[row.mode as Mode] ?? row.mode, row.total_questions, row.correct_answers, Number(row.score_percent ?? 0), row.duration_seconds]))
+    const bytes = makeXlsx('Test history', rows)
+    downloadFile(new Blob([bytes as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'nts-test-history.xlsx')
   }
 
   async function exportHistoryPdf() {
@@ -366,13 +394,10 @@ export default function App() {
         const csv = rows.map(row => row.map(cell => `\"${String(cell ?? '').replaceAll('\"','\"\"')}\"`).join(',')).join('\\n')
         downloadFile(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'nts-wrong-answer-vault.csv')
       } else if (format === 'xlsx') {
-        const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet('Wrong answers')
-        sheet.addRow(['Question ID','Section','Subtopic','Question','Correct option','Explanation','Attempts','Next review','Bookmarked'])
-        wrong.forEach(q => sheet.addRow([q.question_id,pretty(q.pillar),q.subtopic,q.stem,String.fromCharCode(65+q.correct_index)+'. '+q.options?.[q.correct_index],q.explanation,q.attempts_count,q.next_review_at,q.is_bookmarked ? 'Yes' : 'No']))
-        sheet.getRow(1).font = { bold: true }
-        sheet.columns = [{width:16},{width:24},{width:24},{width:70},{width:32},{width:70},{width:12},{width:24},{width:14}]
-        const buffer = await workbook.xlsx.writeBuffer()
-        downloadFile(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'nts-wrong-answer-vault.xlsx')
+        const rows: Array<Array<string | number | null | undefined>> = [['Question ID','Section','Subtopic','Question','Correct option','Explanation','Attempts','Next review','Bookmarked']]
+        wrong.forEach(q => rows.push([q.question_id,pretty(q.pillar),q.subtopic,q.stem,String.fromCharCode(65+q.correct_index)+'. '+q.options?.[q.correct_index],q.explanation,q.attempts_count,q.next_review_at,q.is_bookmarked ? 'Yes' : 'No']))
+        const bytes = makeXlsx('Wrong answers', rows)
+        downloadFile(new Blob([bytes as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'nts-wrong-answer-vault.xlsx')
       } else {
         const pdf = await PDFDocument.create(), font = await pdf.embedFont(StandardFonts.Helvetica)
         let page = pdf.addPage([595,842]), y = 800
