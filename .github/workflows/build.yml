@@ -12,4 +12,6 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      - run: npm audit --json > audit.json || true
+      - run: node -e "const a=require('./audit.json'); console.log(JSON.stringify(a.vulnerabilities, null, 2))"
       - run: npm run build
