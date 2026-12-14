@@ -15,9 +15,12 @@ begin
     v_correct_streak := case when new.correct_count > old.correct_count then old.consecutive_correct + 1 else 0 end;
   end if;
   new.consecutive_correct := v_correct_streak;
-  if v_correct_streak >= 3 then
+  if v_correct_streak >= 4 then
     new.status := 'mastered'::public.ntsp_ledger_status;
     new.next_review_at := now() + interval '30 days';
+  elsif v_correct_streak = 3 then
+    new.status := 'needs_review'::public.ntsp_ledger_status;
+    new.next_review_at := now() + interval '14 days';
   elsif v_correct_streak = 2 then
     new.status := 'needs_review'::public.ntsp_ledger_status;
     new.next_review_at := now() + interval '7 days';
