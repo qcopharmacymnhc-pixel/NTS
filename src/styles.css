@@ -17,3 +17,14 @@
 .heatmap-legend{display:flex;align-items:center;gap:6px;margin-top:12px;color:#8c96a5;font-size:9px}
 .heatmap-legend i{width:12px;height:12px;aspect-ratio:1}
 @media(max-width:760px){.export-actions{justify-content:flex-start}.export-actions .secondary-btn{padding:8px 10px;font-size:10px}.activity-heatmap{gap:4px}}
+
+/* Platform owner dashboard */
+.admin-table-wrap{width:100%;overflow-x:auto}
+.admin-table{width:100%;border-collapse:collapse;min-width:760px;text-align:left}
+.admin-table th{font-size:9px;letter-spacing:.06em;text-transform:uppercase;color:#929cab;font-weight:700;padding:12px 10px;border-bottom:1px solid #edf0f4}
+.admin-table td{font-size:10px;color:#667387;padding:13px 10px;border-bottom:1px solid #f0f2f5;white-space:nowrap}
+.admin-table td:first-child b,.admin-table td:first-child small{display:block}
+.admin-table td:first-child b{color:#344156;font-size:11px}
+.admin-table td:first-child small{font-size:9px;color:#929cab;margin-top:4px}
+.admin-table td strong{color:#4b9b83;font-size:12px}
+.admin-table .text-btn{white-space:nowrap}
